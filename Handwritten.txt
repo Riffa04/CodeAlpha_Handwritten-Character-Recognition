@@ -1,0 +1,235 @@
+import streamlit as st
+import tensorflow as tf
+import numpy as np
+import cv2
+st.markdown("""
+<style>
+.stApp {
+    background: linear-gradient(135deg, #1e1b4b, #312e81, #7e22ce);
+    color: white;
+}
+h1, h2, h3, p, label {
+    color: white !important;
+}
+.block-container {
+    max-width: 1000px;
+    padding-top: 2rem;
+}
+div.stButton > button {
+    background: linear-gradient(90deg, #ec4899, #8b5cf6);
+    color: white;
+    border: none;
+    border-radius: 12px;
+    font-weight: bold;
+    padding: 12px 25px;
+}
+div[data-testid="stFileUploader"] {
+    background: rgba(255,255,255,0.12);
+    padding: 15px;
+    border-radius: 15px;
+}
+</style>
+""", unsafe_allow_html=True)
+st.set_page_config(
+    page_title="Handwritten Digit Recognition",
+    page_icon="✍️",
+    layout="wide"
+)
+
+st.markdown("""
+<div style="text-align:center; padding:20px;">
+    <h1 style="font-size:45px; color:#F0ABFC;">
+        ✍️ DigitVision AI
+    </h1>
+    <p style="font-size:18px; color:#DDD6FE;">
+        Smart Handwritten Digit Recognition
+    </p>
+    <p style="color:#C4B5FD;">
+        Powered by Deep Learning
+    </p>
+</div>
+""", unsafe_allow_html=True)
+
+@st.cache_resource
+def load_model():
+    return tf.keras.models.load_model("handwritten_model.keras")
+
+model = load_model()
+
+
+def prepare_digit(image):
+    h, w = image.shape
+
+    scale = 20.0 / max(h, w)
+
+    new_w = max(1, int(w * scale))
+    new_h = max(1, int(h * scale))
+
+    resized = cv2.resize(image, (new_w, new_h))
+
+    canvas = np.zeros((28, 28), dtype=np.uint8)
+
+    x = (28 - new_w) // 2
+    y = (28 - new_h) // 2
+
+    canvas[y:y + new_h, x:x + new_w] = resized
+
+    return canvas.astype("float32") / 255.0
+
+
+def recognize_digits(image):
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+
+    # Convert dark digits into white foreground
+    if np.mean(gray) > 127:
+        gray = 255 - gray
+
+    # Noise reduction
+    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+
+    # Binary threshold
+    _, threshold = cv2.threshold(
+        blurred,
+        0,
+        255,
+        cv2.THRESH_BINARY + cv2.THRESH_OTSU
+    )
+
+    # Find digit contours
+    contours, _ = cv2.findContours(
+        threshold,
+        cv2.RETR_EXTERNAL,
+        cv2.CHAIN_APPROX_SIMPLE
+    )
+
+    boxes = []
+
+    for contour in contours:
+        x, y, w, h = cv2.boundingRect(contour)
+
+        # Remove small noise
+        if h > 12 and w > 3 and (w * h) > 50:
+            boxes.append((x, y, w, h))
+
+    # Sort digits from left to right
+    boxes.sort(key=lambda box: box[0])
+
+    results = []
+    details = []
+
+    for x, y, w, h in boxes:
+
+        digit_image = threshold[y:y+h, x:x+w]
+
+        prepared = prepare_digit(digit_image)
+
+        prediction = model.predict(
+            prepared.reshape(1, 28, 28),
+            verbose=0
+        )
+
+        digit = int(np.argmax(prediction))
+        confidence = float(np.max(prediction)) * 100
+
+        results.append(str(digit))
+        details.append((digit, confidence))
+
+    return "".join(results), details, threshold, boxes
+
+
+uploaded_file = st.file_uploader(
+    "Upload handwritten digit image",
+    type=["png", "jpg", "jpeg"]
+)
+
+if uploaded_file is not None:
+
+    file_bytes = np.asarray(
+        bytearray(uploaded_file.read()),
+        dtype=np.uint8
+    )
+
+    image = cv2.imdecode(file_bytes, cv2.IMREAD_COLOR)
+
+    if image is not None:
+
+        st.image(
+            cv2.cvtColor(image, cv2.COLOR_BGR2RGB),
+            caption="Uploaded Image",
+            width=350
+        )
+
+        if st.button("Recognize Digits"):
+
+            with st.spinner("Recognizing digits..."):
+
+                number, details, processed, boxes = recognize_digits(image)
+
+            if number:
+
+                st.markdown(f"""
+<div style="
+    background: linear-gradient(135deg, #7C3AED, #DB2777);
+    padding: 25px;
+    border-radius: 20px;
+    text-align: center;
+    margin: 20px 0;
+    box-shadow: 0 5px 20px rgba(0,0,0,0.25);
+">
+    <h3 style="color:white;">🎉 RECOGNITION SUCCESSFUL</h3>
+    <h1 style="color:white; font-size:55px;">{number}</h1>
+    <p style="color:white;">Predicted Number</p>
+</div>
+""", unsafe_allow_html=True)
+                st.subheader("Individual Digit Predictions")
+
+                for i, (digit, confidence) in enumerate(details):
+
+                    st.markdown(f"""
+<div style="
+    background: linear-gradient(135deg, #4338CA, #9333EA, #DB2777);
+    padding: 18px;
+    border-radius: 15px;
+    margin: 12px 0;
+    text-align: center;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.2);
+">
+    <h3 style="color:white;">✨ Digit {i+1}</h3>
+    <h1 style="color:white; font-size:38px;">{digit}</h1>
+    <p style="color:white;">
+        Confidence: {confidence:.2f}%
+    </p>
+</div>
+""", unsafe_allow_html=True)
+
+                st.image(
+                    processed,
+                    caption="Processed Image",
+                    clamp=True,
+                    width=350
+                )
+
+                st.write(f"Total digits detected: {len(boxes)}")
+
+            else:
+                st.warning(
+                    "No digits detected. Please upload a clearer image."
+                )
+
+    else:
+        st.error("Unable to read the uploaded image.")
+st.markdown("""
+<hr style="border:1px solid #A78BFA;">
+<div style="text-align:center; padding:20px;">
+    <h3 style="color:#E9D5FF;">💜 DigitVision AI</h3>
+    <p style="color:#DDD6FE;">
+        Intelligent Handwritten Digit Recognition
+    </p>
+    <p style="color:#C4B5FD; font-size:13px;">
+        Built with Python • TensorFlow • OpenCV
+    </p>
+    <p style="color:#F9A8D4; font-size:13px;">
+        Designed with ❤️
+    </p>
+</div>
+""", unsafe_allow_html=True)
